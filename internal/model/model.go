@@ -75,6 +75,7 @@ type Listing struct {
 	Photos     []string
 	RawText    string
 	CreatedAt  time.Time
+	LastTimeUp time.Time // bump / return-from-archive signal when available
 }
 
 // Query is a wide fetch query aggregated from active users.

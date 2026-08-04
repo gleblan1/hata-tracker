@@ -13,8 +13,20 @@ type Sender interface {
 	Send(c tgbotapi.Chattable) (tgbotapi.Message, error)
 }
 
+type AlertKind int
+
+const (
+	AlertNew AlertKind = iota
+	AlertPriceChange
+	AlertReappeared
+)
+
 func SendListing(bot Sender, chatID int64, l model.Listing) error {
-	caption := FormatCaption(l)
+	return SendAlert(bot, chatID, l, AlertNew, 0)
+}
+
+func SendAlert(bot Sender, chatID int64, l model.Listing, kind AlertKind, oldPrice float64) error {
+	caption := FormatCaption(l, kind, oldPrice)
 	markup := tgbotapi.NewInlineKeyboardMarkup(
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonURL("Открыть объявление", l.URL),
@@ -29,7 +41,6 @@ func SendListing(bot Sender, chatID int64, l model.Listing) error {
 		if _, err := bot.Send(photo); err == nil {
 			return nil
 		}
-		// fallback to text below
 	}
 
 	msg := tgbotapi.NewMessage(chatID, caption)
@@ -40,14 +51,32 @@ func SendListing(bot Sender, chatID int64, l model.Listing) error {
 	return err
 }
 
-func FormatCaption(l model.Listing) string {
+func FormatCaption(l model.Listing, kind AlertKind, oldPrice float64) string {
 	rooms := "комната"
 	if l.Rooms > 0 {
 		rooms = fmt.Sprintf("%d комн.", l.Rooms)
 	}
 	src := sourceLabel(l.Source)
 	var b strings.Builder
-	fmt.Fprintf(&b, "🏘 <b>%s</b> · $%.0f · %s\n", html.EscapeString(rooms), l.PriceUSD, html.EscapeString(src))
+	switch kind {
+	case AlertPriceChange:
+		arrow := "→"
+		if l.PriceUSD < oldPrice {
+			arrow = "↓"
+		} else if l.PriceUSD > oldPrice {
+			arrow = "↑"
+		}
+		fmt.Fprintf(&b, "💰 <b>Цена изменилась</b> · %s\n", html.EscapeString(src))
+		fmt.Fprintf(&b, "$%.0f %s <b>$%.0f</b> · %s\n", oldPrice, arrow, l.PriceUSD, html.EscapeString(rooms))
+	case AlertReappeared:
+		fmt.Fprintf(&b, "♻️ <b>Снова активно</b> · %s\n", html.EscapeString(src))
+		fmt.Fprintf(&b, "🏘 <b>%s</b> · $%.0f\n", html.EscapeString(rooms), l.PriceUSD)
+		if oldPrice > 0 && pricesDifferNotify(oldPrice, l.PriceUSD) {
+			fmt.Fprintf(&b, "Цена была $%.0f\n", oldPrice)
+		}
+	default:
+		fmt.Fprintf(&b, "🏘 <b>%s</b> · $%.0f · %s\n", html.EscapeString(rooms), l.PriceUSD, html.EscapeString(src))
+	}
 	if title := strings.TrimSpace(l.Title); title != "" {
 		fmt.Fprintf(&b, "%s\n", html.EscapeString(truncate(title, 120)))
 	}
@@ -93,4 +122,12 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+func pricesDifferNotify(a, b float64) bool {
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d >= 0.5
 }

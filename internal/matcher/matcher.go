@@ -7,6 +7,24 @@ import (
 )
 
 func Match(l model.Listing, f model.Filter) bool {
+	if !matchCore(l, f) {
+		return false
+	}
+	if f.PriceMin > 0 && l.PriceUSD < float64(f.PriceMin) {
+		return false
+	}
+	if f.PriceMax > 0 && l.PriceUSD > float64(f.PriceMax) {
+		return false
+	}
+	return true
+}
+
+// MatchIgnoringPrice is used for price-change alerts (show drop/rise even outside range).
+func MatchIgnoringPrice(l model.Listing, f model.Filter) bool {
+	return matchCore(l, f)
+}
+
+func matchCore(l model.Listing, f model.Filter) bool {
 	if !f.Enabled {
 		return false
 	}
@@ -14,12 +32,6 @@ func Match(l model.Listing, f model.Filter) bool {
 		return false
 	}
 	if len(f.Rooms) > 0 && !roomsMatch(f.Rooms, l.Rooms) {
-		return false
-	}
-	if f.PriceMin > 0 && l.PriceUSD < float64(f.PriceMin) {
-		return false
-	}
-	if f.PriceMax > 0 && l.PriceUSD > float64(f.PriceMax) {
 		return false
 	}
 	if f.OwnerOnly && !l.Owner {
@@ -217,6 +229,9 @@ func AggregateQuery(filters []model.Filter) model.Query {
 	}
 	if priceMax == 0 {
 		priceMax = 5000
+	} else {
+		// Fetch a bit above max so we can still observe price changes near the filter edge.
+		priceMax = priceMax + 200
 	}
 	return model.Query{
 		Rooms:     rooms,

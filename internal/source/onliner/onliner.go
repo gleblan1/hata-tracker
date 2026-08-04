@@ -151,6 +151,7 @@ func (s *Source) fetchPage(ctx context.Context, q model.Query, page int) ([]mode
 			photos = []string{photo}
 		}
 		created, _ := time.Parse(time.RFC3339, a.CreatedAt)
+		up, _ := time.Parse(time.RFC3339, a.LastTimeUp)
 		link := a.URL
 		if link == "" {
 			link = fmt.Sprintf("https://r.onliner.by/ak/apartments/%d", a.ID)
@@ -168,6 +169,7 @@ func (s *Source) fetchPage(ctx context.Context, q model.Query, page int) ([]mode
 			Photos:     photos,
 			RawText:    strings.ToLower(title + " " + addr),
 			CreatedAt:  created,
+			LastTimeUp: up,
 		})
 	}
 	last := parsed.Page.Last

@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS seen_listings (
   source TEXT NOT NULL,
   external_id TEXT NOT NULL,
   first_seen_at TEXT NOT NULL,
+  price_usd REAL NOT NULL DEFAULT 0,
+  last_seen_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (source, external_id)
 );
 
@@ -71,13 +73,42 @@ CREATE TABLE IF NOT EXISTS user_sent (
   source TEXT NOT NULL,
   external_id TEXT NOT NULL,
   sent_at TEXT NOT NULL,
+  price_usd REAL NOT NULL DEFAULT 0,
+  last_event TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (user_id, source, external_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_active ON users(active);
 CREATE INDEX IF NOT EXISTS idx_filters_enabled ON filters(enabled);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.ensureColumns()
+}
+
+func (s *Store) ensureColumns() error {
+	cols := []struct {
+		table, col, def string
+	}{
+		{"seen_listings", "price_usd", "REAL NOT NULL DEFAULT 0"},
+		{"seen_listings", "last_seen_at", "TEXT NOT NULL DEFAULT ''"},
+		{"user_sent", "price_usd", "REAL NOT NULL DEFAULT 0"},
+		{"user_sent", "last_event", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, c := range cols {
+		var n int
+		err := s.db.QueryRow(`SELECT COUNT(1) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.col).Scan(&n)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := s.db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.col + ` ` + c.def); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) UpsertUser(telegramID, chatID int64) (*model.User, error) {
@@ -269,17 +300,65 @@ WHERE u.active = 1 AND f.enabled = 1
 	return out, rows.Err()
 }
 
-func (s *Store) MarkSeen(source, externalID string) (bool, error) {
-	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := s.db.Exec(`
-INSERT OR IGNORE INTO seen_listings (source, external_id, first_seen_at)
-VALUES (?, ?, ?)
-`, source, externalID, now)
-	if err != nil {
-		return false, err
+// ObserveResult describes what changed since the last observation of a listing.
+type ObserveResult struct {
+	IsNew        bool
+	PriceChanged bool
+	Reappeared   bool
+	OldPrice     float64
+}
+
+// ObserveListing records the listing and detects first sight / price changes / return from inactive.
+// inactiveAfter: minimum gap since last_seen_at to treat a return as reactivation.
+func (s *Store) ObserveListing(l model.Listing, inactiveAfter time.Duration) (ObserveResult, error) {
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+
+	var oldPrice float64
+	var lastSeenStr string
+	err := s.db.QueryRow(`
+SELECT price_usd, COALESCE(last_seen_at, '') FROM seen_listings WHERE source = ? AND external_id = ?
+`, l.Source, l.ExternalID).Scan(&oldPrice, &lastSeenStr)
+	if err == sql.ErrNoRows {
+		_, err = s.db.Exec(`
+INSERT INTO seen_listings (source, external_id, first_seen_at, price_usd, last_seen_at)
+VALUES (?, ?, ?, ?, ?)
+`, l.Source, l.ExternalID, nowStr, l.PriceUSD, nowStr)
+		return ObserveResult{IsNew: true}, err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return ObserveResult{}, err
+	}
+
+	res := ObserveResult{OldPrice: oldPrice}
+	if pricesDiffer(oldPrice, l.PriceUSD) {
+		res.PriceChanged = true
+	}
+	if lastSeenStr != "" && inactiveAfter > 0 {
+		if lastSeen, err := time.Parse(time.RFC3339, lastSeenStr); err == nil {
+			if now.Sub(lastSeen) >= inactiveAfter {
+				res.Reappeared = true
+			}
+		}
+	}
+
+	_, err = s.db.Exec(`
+UPDATE seen_listings SET price_usd = ?, last_seen_at = ? WHERE source = ? AND external_id = ?
+`, l.PriceUSD, nowStr, l.Source, l.ExternalID)
+	return res, err
+}
+
+func pricesDiffer(a, b float64) bool {
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d >= 0.5 // ignore sub-dollar noise
+}
+
+func (s *Store) MarkSeen(source, externalID string) (bool, error) {
+	res, err := s.ObserveListing(model.Listing{Source: source, ExternalID: externalID}, 0)
+	return res.IsNew, err
 }
 
 func (s *Store) MarkSeenBatch(listings []model.Listing) error {
@@ -289,7 +368,11 @@ func (s *Store) MarkSeenBatch(listings []model.Listing) error {
 	}
 	defer tx.Rollback()
 	stmt, err := tx.Prepare(`
-INSERT OR IGNORE INTO seen_listings (source, external_id, first_seen_at) VALUES (?, ?, ?)
+INSERT INTO seen_listings (source, external_id, first_seen_at, price_usd, last_seen_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(source, external_id) DO UPDATE SET
+  price_usd = excluded.price_usd,
+  last_seen_at = excluded.last_seen_at
 `)
 	if err != nil {
 		return err
@@ -297,11 +380,31 @@ INSERT OR IGNORE INTO seen_listings (source, external_id, first_seen_at) VALUES 
 	defer stmt.Close()
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, l := range listings {
-		if _, err := stmt.Exec(l.Source, l.ExternalID, now); err != nil {
+		if _, err := stmt.Exec(l.Source, l.ExternalID, now, l.PriceUSD, now); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// NeedsNotifyEvent is true unless this exact event was already sent to the user.
+func (s *Store) NeedsNotifyEvent(userID int64, source, externalID, event string) (bool, error) {
+	var last string
+	err := s.db.QueryRow(`
+SELECT COALESCE(last_event, '') FROM user_sent WHERE user_id = ? AND source = ? AND external_id = ?
+`, userID, source, externalID).Scan(&last)
+	if err == sql.ErrNoRows {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return last != event, nil
+}
+
+// NeedsNotify is true if this user has not been notified for this listing at this price.
+func (s *Store) NeedsNotify(userID int64, source, externalID string, price float64) (bool, error) {
+	return s.NeedsNotifyEvent(userID, source, externalID, fmt.Sprintf("price:%.0f", price))
 }
 
 func (s *Store) WasSent(userID int64, source, externalID string) (bool, error) {
@@ -313,11 +416,23 @@ SELECT COUNT(1) FROM user_sent WHERE user_id = ? AND source = ? AND external_id 
 }
 
 func (s *Store) MarkSent(userID int64, source, externalID string) error {
+	return s.MarkSentEvent(userID, source, externalID, 0, "new")
+}
+
+func (s *Store) MarkSentPrice(userID int64, source, externalID string, price float64) error {
+	return s.MarkSentEvent(userID, source, externalID, price, fmt.Sprintf("price:%.0f", price))
+}
+
+func (s *Store) MarkSentEvent(userID int64, source, externalID string, price float64, event string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := s.db.Exec(`
-INSERT OR IGNORE INTO user_sent (user_id, source, external_id, sent_at)
-VALUES (?, ?, ?, ?)
-`, userID, source, externalID, now)
+INSERT INTO user_sent (user_id, source, external_id, sent_at, price_usd, last_event)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(user_id, source, external_id) DO UPDATE SET
+  sent_at = excluded.sent_at,
+  price_usd = excluded.price_usd,
+  last_event = excluded.last_event
+`, userID, source, externalID, now, price, event)
 	return err
 }
 

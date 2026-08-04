@@ -52,6 +52,7 @@ func main() {
 		Interval:         cfg.PollInterval,
 		MaxListingAge:    cfg.MaxListingAge,
 		MaxAlertsPerTick: cfg.MaxAlertsPerTick,
+		ReappearAfter:    cfg.ReappearAfter,
 		Log:              log.Default(),
 	}
 

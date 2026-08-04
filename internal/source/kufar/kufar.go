@@ -188,6 +188,7 @@ func (s *Source) fetchPage(ctx context.Context, q model.Query, cursor string) ([
 			Photos:     photos,
 			RawText:    raw,
 			CreatedAt:  created,
+			LastTimeUp: created,
 		})
 	}
 

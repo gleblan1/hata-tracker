@@ -135,6 +135,10 @@ func (s *Source) fetchPage(ctx context.Context, q model.Query, page int) ([]mode
 					"page":     page,
 					"pageSize": 30,
 				},
+				"sort": map[string]string{
+					"by":    "createdAt",
+					"order": "DESC",
+				},
 			},
 		},
 	}
@@ -190,6 +194,10 @@ func (s *Source) fetchPage(ctx context.Context, q model.Query, page int) ([]mode
 		roomsN := rawToInt(o.Rooms)
 		photos := parseImages(o.Images)
 		created, _ := time.Parse(time.RFC3339, o.CreatedAt)
+		updated, _ := time.Parse(time.RFC3339, o.UpdatedAt)
+		if updated.IsZero() {
+			updated = created
+		}
 		title := o.Title
 		if title == "" {
 			title = o.Address
@@ -206,6 +214,7 @@ func (s *Source) fetchPage(ctx context.Context, q model.Query, page int) ([]mode
 			Photos:     photos,
 			RawText:    rawText,
 			CreatedAt:  created,
+			LastTimeUp: updated,
 		})
 	}
 	return out, parsed.Data.SearchObjects.Body.Pagination.TotalCount, nil

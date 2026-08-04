@@ -8,11 +8,12 @@ import (
 )
 
 type Config struct {
-	BotToken       string
-	DatabasePath   string
-	PollInterval   time.Duration
-	MaxListingAge  time.Duration
+	BotToken         string
+	DatabasePath     string
+	PollInterval     time.Duration
+	MaxListingAge    time.Duration
 	MaxAlertsPerTick int
+	ReappearAfter    time.Duration
 }
 
 func Load() (Config, error) {
@@ -35,7 +36,7 @@ func Load() (Config, error) {
 		interval = time.Duration(sec) * time.Second
 	}
 
-	maxAge := 5 * time.Minute
+	maxAge := 15 * time.Minute
 	if v := os.Getenv("MAX_LISTING_AGE_MIN"); v != "" {
 		min, err := strconv.Atoi(v)
 		if err != nil || min < 1 {
@@ -53,11 +54,21 @@ func Load() (Config, error) {
 		maxAlerts = n
 	}
 
+	reappear := 3 * time.Hour
+	if v := os.Getenv("REAPPEAR_AFTER_MIN"); v != "" {
+		min, err := strconv.Atoi(v)
+		if err != nil || min < 30 {
+			return Config{}, fmt.Errorf("invalid REAPPEAR_AFTER_MIN: %q (min 30)", v)
+		}
+		reappear = time.Duration(min) * time.Minute
+	}
+
 	return Config{
 		BotToken:         token,
 		DatabasePath:     dbPath,
 		PollInterval:     interval,
 		MaxListingAge:    maxAge,
 		MaxAlertsPerTick: maxAlerts,
+		ReappearAfter:    reappear,
 	}, nil
 }

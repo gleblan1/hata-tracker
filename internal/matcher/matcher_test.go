@@ -56,7 +56,7 @@ func TestAggregateQuery(t *testing.T) {
 		{Enabled: true, Rooms: []int{1}, PriceMin: 100, PriceMax: 400, OwnerOnly: true},
 		{Enabled: true, Rooms: []int{2}, PriceMin: 50, PriceMax: 600, OwnerOnly: false},
 	})
-	if q.PriceMin != 50 || q.PriceMax != 600 {
+	if q.PriceMin != 50 || q.PriceMax != 800 {
 		t.Fatalf("price aggregate: %+v", q)
 	}
 	if q.OwnerOnly {

@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
@@ -19,6 +20,7 @@ type Poller struct {
 	Interval         time.Duration
 	MaxListingAge    time.Duration
 	MaxAlertsPerTick int
+	ReappearAfter    time.Duration
 	Log              *log.Logger
 
 	quietDone bool
@@ -33,15 +35,15 @@ func (p *Poller) Run(ctx context.Context) {
 		p.Interval = 75 * time.Second
 	}
 	if p.MaxListingAge <= 0 {
-		// Live window: only ads created moments ago.
-		p.MaxListingAge = 5 * time.Minute
+		p.MaxListingAge = 15 * time.Minute
 	}
 	if p.MaxAlertsPerTick <= 0 {
 		p.MaxAlertsPerTick = 5
 	}
+	if p.ReappearAfter <= 0 {
+		p.ReappearAfter = 3 * time.Hour
+	}
 
-	// Keep retrying quiet bootstrap until we actually mark something.
-	// Otherwise an empty/failed first fetch would later dump the whole backlog.
 	for !p.quietDone {
 		select {
 		case <-ctx.Done():
@@ -51,8 +53,8 @@ func (p *Poller) Run(ctx context.Context) {
 		if p.tick(ctx, true) {
 			p.quietDone = true
 			p.liveSince = time.Now()
-			p.Log.Printf("poller: live mode since %s (max age %s)",
-				p.liveSince.Format(time.RFC3339), p.MaxListingAge)
+			p.Log.Printf("poller: live mode since %s (max age %s, reappear after %s)",
+				p.liveSince.Format(time.RFC3339), p.MaxListingAge, p.ReappearAfter)
 			break
 		}
 		p.Log.Printf("poller: quiet bootstrap incomplete, retry in 15s")
@@ -75,7 +77,6 @@ func (p *Poller) Run(ctx context.Context) {
 	}
 }
 
-// tick returns true for a successful quiet pass (marked at least one listing).
 func (p *Poller) tick(ctx context.Context, quiet bool) bool {
 	active, err := p.Store.ListActiveUserFilters()
 	if err != nil {
@@ -123,63 +124,89 @@ func (p *Poller) tick(ctx context.Context, quiet bool) bool {
 
 	sentThisTick := map[int64]int{}
 	notified, skippedOld, skippedCap := 0, 0, 0
+	priceAlerts, reappearAlerts := 0, 0
 
 	for _, l := range all {
-		isNew, err := p.Store.MarkSeen(l.Source, l.ExternalID)
+		obs, err := p.Store.ObserveListing(l, p.ReappearAfter)
 		if err != nil {
-			p.Log.Printf("poller: mark seen: %v", err)
+			p.Log.Printf("poller: observe: %v", err)
 			continue
 		}
-		if !isNew {
+		if !obs.IsNew && !obs.PriceChanged && !obs.Reappeared {
 			continue
 		}
-		if !isLive(l, p.liveSince, p.MaxListingAge) {
-			skippedOld++
-			continue
+
+		kind := notify.AlertNew
+		oldPrice := obs.OldPrice
+		event := fmt.Sprintf("new:%s", l.ExternalID)
+		switch {
+		case obs.Reappeared:
+			kind = notify.AlertReappeared
+			event = fmt.Sprintf("reappear:%s", time.Now().UTC().Truncate(time.Minute).Format(time.RFC3339))
+		case obs.PriceChanged && !obs.IsNew:
+			kind = notify.AlertPriceChange
+			event = fmt.Sprintf("price:%.0f", l.PriceUSD)
+		case obs.IsNew:
+			if !isLive(l, p.liveSince, p.MaxListingAge) {
+				skippedOld++
+				continue
+			}
+			event = fmt.Sprintf("new:%s", l.ExternalID)
 		}
+
 		for _, a := range active {
-			if !matcher.Match(l, a.Filter) {
+			ok := false
+			switch kind {
+			case notify.AlertPriceChange, notify.AlertReappeared:
+				ok = matcher.MatchIgnoringPrice(l, a.Filter)
+			default:
+				ok = matcher.Match(l, a.Filter)
+			}
+			if !ok {
 				continue
 			}
 			if sentThisTick[a.User.ID] >= p.MaxAlertsPerTick {
 				skippedCap++
 				continue
 			}
-			sent, err := p.Store.WasSent(a.User.ID, l.Source, l.ExternalID)
-			if err != nil || sent {
+			need, err := p.Store.NeedsNotifyEvent(a.User.ID, l.Source, l.ExternalID, event)
+			if err != nil || !need {
 				continue
 			}
-			if err := notify.SendListing(p.Bot, a.User.ChatID, l); err != nil {
+			if err := notify.SendAlert(p.Bot, a.User.ChatID, l, kind, oldPrice); err != nil {
 				p.Log.Printf("poller: notify user %d: %v", a.User.TelegramID, err)
 				continue
 			}
-			if err := p.Store.MarkSent(a.User.ID, l.Source, l.ExternalID); err != nil {
+			if err := p.Store.MarkSentEvent(a.User.ID, l.Source, l.ExternalID, l.PriceUSD, event); err != nil {
 				p.Log.Printf("poller: mark sent: %v", err)
 			}
 			sentThisTick[a.User.ID]++
 			notified++
+			switch kind {
+			case notify.AlertPriceChange:
+				priceAlerts++
+			case notify.AlertReappeared:
+				reappearAlerts++
+			}
 		}
 	}
 	if skippedOld > 0 || skippedCap > 0 || notified > 0 {
-		p.Log.Printf("poller: notified=%d skipped_old=%d skipped_cap=%d", notified, skippedOld, skippedCap)
+		p.Log.Printf("poller: notified=%d price=%d reappear=%d skipped_old=%d skipped_cap=%d",
+			notified, priceAlerts, reappearAlerts, skippedOld, skippedCap)
 	}
 	return true
 }
 
-// isLive allows only ads created after monitoring started and within the live window.
 func isLive(l model.Listing, liveSince time.Time, maxAge time.Duration) bool {
+	// Quiet bootstrap already absorbed the backlog. After that, creation within
+	// maxAge is enough — do not require CreatedAt > liveSince (restart race).
+	_ = liveSince
 	if l.CreatedAt.IsZero() {
-		return false
-	}
-	// Small skew so we don't drop ads created in the same second as bootstrap.
-	const skew = 30 * time.Second
-	if !liveSince.IsZero() && l.CreatedAt.Before(liveSince.Add(-skew)) {
 		return false
 	}
 	return time.Since(l.CreatedAt) <= maxAge
 }
 
-// FetchMatching returns up to limit listings matching the filter (for /test).
 func (p *Poller) FetchMatching(ctx context.Context, f model.Filter, limit int) ([]model.Listing, error) {
 	q := matcher.AggregateQuery([]model.Filter{f})
 	var out []model.Listing

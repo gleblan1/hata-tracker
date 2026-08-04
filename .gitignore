@@ -1,0 +1,7 @@
+.env
+hata.db
+hata.db-*
+*.exe
+/tmp/
+kufar_sample.json
+hata-tracker

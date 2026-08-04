@@ -1,0 +1,17 @@
+[Unit]
+Description=Hata Tracker Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/hata-tracker
+EnvironmentFile=/opt/hata-tracker/.env
+ExecStart=/opt/hata-tracker/hata-tracker
+Restart=always
+RestartSec=5
+User=hata
+Group=hata
+
+[Install]
+WantedBy=multi-user.target

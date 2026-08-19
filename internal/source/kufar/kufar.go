@@ -32,28 +32,28 @@ type apiResp struct {
 	Ads        []apiAd `json:"ads"`
 	Pagination struct {
 		Pages []struct {
-			Label  interface{} `json:"label"`
-			Num    int         `json:"num"`
-			Token  string      `json:"token"`
+			Label interface{} `json:"label"`
+			Num   int         `json:"num"`
+			Token string      `json:"token"`
 		} `json:"pages"`
 	} `json:"pagination"`
 }
 
 type apiAd struct {
-	AdID              int64      `json:"ad_id"`
-	Subject           string     `json:"subject"`
-	AdLink            string     `json:"ad_link"`
-	ListID            int64      `json:"list_id"`
-	PriceByn          string     `json:"price_byn"`
-	PriceUSD          string     `json:"price_usd"`
-	Currency          string     `json:"currency"`
-	Images            []apiImage `json:"images"`
-	AdParameters      []apiParam `json:"ad_parameters"`
-	AccountParameters []apiParam `json:"account_parameters"`
+	AdID              int64       `json:"ad_id"`
+	Subject           string      `json:"subject"`
+	AdLink            string      `json:"ad_link"`
+	ListID            int64       `json:"list_id"`
+	PriceByn          string      `json:"price_byn"`
+	PriceUSD          string      `json:"price_usd"`
+	Currency          string      `json:"currency"`
+	Images            []apiImage  `json:"images"`
+	AdParameters      []apiParam  `json:"ad_parameters"`
+	AccountParameters []apiParam  `json:"account_parameters"`
 	AccountID         interface{} `json:"account_id"`
-	CompanyAd         bool       `json:"company_ad"`
-	ListTime          string     `json:"list_time"`
-	BodyShort         string     `json:"body_short"`
+	CompanyAd         bool        `json:"company_ad"`
+	ListTime          string      `json:"list_time"`
+	BodyShort         string      `json:"body_short"`
 	Calculator        []struct {
 		Currency string `json:"currency"`
 		Price    string `json:"price"`
@@ -90,7 +90,7 @@ func (s *Source) Fetch(ctx context.Context, q model.Query) ([]model.Listing, err
 	return all, nil
 }
 
-func (s *Source) fetchPage(ctx context.Context, q model.Query, cursor string) ([]model.Listing, string, error) {
+func (s *Source) fetchPage(ctx context.Context, _ model.Query, cursor string) ([]model.Listing, string, error) {
 	u, _ := url.Parse("https://api.kufar.by/search-api/v2/search/rendered-paginated")
 	vals := u.Query()
 	vals.Set("cat", "1010")
@@ -101,22 +101,8 @@ func (s *Source) fetchPage(ctx context.Context, q model.Query, cursor string) ([
 	vals.Set("lang", "ru")
 	vals.Set("sort", "lst.d")
 	vals.Set("size", "30")
-
-	priceMin := q.PriceMin
-	priceMax := q.PriceMax
-	if priceMax <= 0 {
-		priceMax = 5000
-	}
-	vals.Set("prc", fmt.Sprintf("r:%d,%d", priceMin, priceMax))
-
-	rooms := q.Rooms
-	if len(rooms) > 0 {
-		parts := make([]string, len(rooms))
-		for i, r := range rooms {
-			parts[i] = strconv.Itoa(r)
-		}
-		vals.Set("rms", "v.or:"+strings.Join(parts, ","))
-	}
+	// Wide price band only so API returns rentals; user price filter is local.
+	vals.Set("prc", "r:0,10000")
 	if cursor != "" {
 		vals.Set("cursor", cursor)
 	}
@@ -166,7 +152,7 @@ func (s *Source) fetchPage(ctx context.Context, q model.Query, cursor string) ([
 		}
 		metro := paramExact(a.AdParameters, "metro")
 		owner := !a.CompanyAd
-		photos := firstKufarPhotos(a.Images)
+		photos := kufarPhotos(a.Images)
 
 		link := a.AdLink
 		if link == "" {
@@ -228,14 +214,15 @@ func nextCursor(parsed apiResp, current string) string {
 	return ""
 }
 
-func firstKufarPhotos(images []apiImage) []string {
+func kufarPhotos(images []apiImage) []string {
+	urls := make([]string, 0, len(images))
 	for _, img := range images {
 		if img.Path == "" {
 			continue
 		}
-		return []string{kufarImageURL(img.Path)}
+		urls = append(urls, kufarImageURL(img.Path))
 	}
-	return nil
+	return source.LimitPhotos(urls, source.MaxPhotos)
 }
 
 func kufarImageURL(path string) string {

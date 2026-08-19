@@ -78,11 +78,6 @@ type Listing struct {
 	LastTimeUp time.Time // bump / return-from-archive signal when available
 }
 
-// Query is a wide fetch query aggregated from active users.
-type Query struct {
-	Rooms     []int
-	PriceMin  int
-	PriceMax  int
-	Metro     []string
-	OwnerOnly bool
-}
+// Query is source-level fetch scope only (city / category live in adapters).
+// All user filters (rooms, price, metro, owner, keywords, …) are applied locally.
+type Query struct{}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -37,10 +38,10 @@ type apiResp struct {
 }
 
 type apiApt struct {
-	ID       int64 `json:"id"`
-	Price    struct {
-		Amount   string `json:"amount"`
-		Currency string `json:"currency"`
+	ID    int64 `json:"id"`
+	Price struct {
+		Amount    string `json:"amount"`
+		Currency  string `json:"currency"`
 		Converted struct {
 			USD struct {
 				Amount string `json:"amount"`
@@ -49,7 +50,7 @@ type apiApt struct {
 	} `json:"price"`
 	RentType string `json:"rent_type"`
 	Location struct {
-		Address  string  `json:"address"`
+		Address     string `json:"address"`
 		UserAddress string `json:"user_address"`
 	} `json:"location"`
 	Photo   string `json:"photo"`
@@ -76,37 +77,19 @@ func (s *Source) Fetch(ctx context.Context, q model.Query) ([]model.Listing, err
 	return all, nil
 }
 
-func (s *Source) fetchPage(ctx context.Context, q model.Query, page int) ([]model.Listing, int, error) {
+func (s *Source) fetchPage(ctx context.Context, _ model.Query, page int) ([]model.Listing, int, error) {
 	u, _ := url.Parse("https://ak.api.onliner.by/search/apartments")
 	vals := u.Query()
 	vals.Set("currency", "usd")
 	vals.Set("page", strconv.Itoa(page))
-	// Minsk bounds
+	vals.Set("order", "created_at:desc")
+	// Minsk bounds only — user filters are applied locally.
 	vals.Set("bounds[lb][lat]", "53.76")
 	vals.Set("bounds[lb][long]", "27.31")
 	vals.Set("bounds[rt][lat]", "54.09")
 	vals.Set("bounds[rt][long]", "27.80")
-
-	rooms := q.Rooms
-	if len(rooms) == 0 {
-		rooms = []int{1, 2, 3, 4}
-	}
-	for _, r := range rooms {
+	for _, r := range []int{1, 2, 3, 4, 5, 6} {
 		vals.Add("rent_type[]", rentType(r))
-	}
-	if q.PriceMin > 0 {
-		vals.Set("price[min]", strconv.Itoa(q.PriceMin))
-	}
-	if q.PriceMax > 0 {
-		vals.Set("price[max]", strconv.Itoa(q.PriceMax))
-	}
-	if q.OwnerOnly {
-		vals.Set("only_owner", "true")
-	}
-	for _, m := range q.Metro {
-		if line := metroLineParam(m); line != "" {
-			vals.Add("metro[]", line)
-		}
 	}
 	u.RawQuery = vals.Encode()
 
@@ -148,7 +131,7 @@ func (s *Source) fetchPage(ctx context.Context, q model.Query, page int) ([]mode
 		photo := a.Photo
 		var photos []string
 		if photo != "" {
-			photos = []string{photo}
+			photos = source.LimitPhotos([]string{photo}, source.MaxPhotos)
 		}
 		created, _ := time.Parse(time.RFC3339, a.CreatedAt)
 		up, _ := time.Parse(time.RFC3339, a.LastTimeUp)
@@ -221,20 +204,62 @@ func humanRentType(rt string) string {
 	return fmt.Sprintf("%d-комн.", r)
 }
 
-func metroLineParam(m string) string {
-	m = strings.ToLower(strings.TrimSpace(m))
-	switch m {
-	case "red", "red_line", "красная", "красная линия":
-		return "red_line"
-	case "blue", "blue_line", "синяя", "синяя линия":
-		return "blue_line"
-	case "green", "green_line", "зеленая", "зелёная", "зеленая линия", "зелёная линия":
-		return "green_line"
-	default:
-		// station names are not supported as metro[] on onliner search in the same way;
-		// leave empty so wide fetch continues, local matcher handles stations.
-		return ""
+var gallerySlideRe = regexp.MustCompile(`url\((https://imgproxy\.onliner\.by/[^)\s]+)\)[^>]*class="apartment-gallery__slide"`)
+
+// EnrichPhotos loads extra gallery images from the apartment HTML page.
+// Search API only returns a single cover photo.
+func (s *Source) EnrichPhotos(ctx context.Context, l *model.Listing, limit int) {
+	if l == nil || limit <= 1 {
+		return
 	}
+	if len(source.LimitPhotos(l.Photos, limit)) >= limit {
+		return
+	}
+	pageURL := strings.TrimSpace(l.URL)
+	if pageURL == "" && l.ExternalID != "" {
+		pageURL = fmt.Sprintf("https://r.onliner.by/ak/apartments/%s", l.ExternalID)
+	}
+	if pageURL == "" {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("User-Agent", source.DefaultUA)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	req.Header.Set("Referer", "https://r.onliner.by/ak/")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return
+	}
+	extra := parseGalleryPhotos(string(body), limit)
+	if len(extra) == 0 {
+		return
+	}
+	// Gallery first: the search cover is the same image at a smaller size.
+	l.Photos = source.LimitPhotos(append(extra, l.Photos...), limit)
+}
+
+func parseGalleryPhotos(html string, limit int) []string {
+	matches := gallerySlideRe.FindAllStringSubmatch(html, limit*2)
+	urls := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		urls = append(urls, m[1])
+	}
+	return source.LimitPhotos(urls, limit)
 }
 
 func parseFloat(s string) float64 {

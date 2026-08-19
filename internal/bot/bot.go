@@ -69,30 +69,8 @@ func (b *Bot) registerCommands() error {
 	return err
 }
 
-func mainKeyboard() tgbotapi.ReplyKeyboardMarkup {
-	kb := tgbotapi.NewReplyKeyboard(
-		tgbotapi.NewKeyboardButtonRow(
-			tgbotapi.NewKeyboardButton("📋 Фильтры"),
-			tgbotapi.NewKeyboardButton("🔎 Тест"),
-		),
-		tgbotapi.NewKeyboardButtonRow(
-			tgbotapi.NewKeyboardButton("🏠 Комнаты"),
-			tgbotapi.NewKeyboardButton("💰 Цена"),
-			tgbotapi.NewKeyboardButton("📡 Источники"),
-		),
-		tgbotapi.NewKeyboardButtonRow(
-			tgbotapi.NewKeyboardButton("🚇 Метро"),
-			tgbotapi.NewKeyboardButton("📍 Районы"),
-			tgbotapi.NewKeyboardButton("👤 Собственник"),
-		),
-		tgbotapi.NewKeyboardButtonRow(
-			tgbotapi.NewKeyboardButton("✅ Алерты вкл"),
-			tgbotapi.NewKeyboardButton("⏸ Алерты выкл"),
-			tgbotapi.NewKeyboardButton("❓ Помощь"),
-		),
-	)
-	kb.ResizeKeyboard = true
-	return kb
+func mainKeyboard() interface{} {
+	return notify.ActionKeyboard()
 }
 
 func (b *Bot) handleUpdate(ctx context.Context, upd tgbotapi.Update) {
@@ -215,7 +193,7 @@ func (b *Bot) cmdStart(chatID int64) {
 /owner /sources /keywords /furniture any|yes|no
 /on /off /test /menu
 
-Новые объявления приходят с фото в live-режиме.`
+Новые объявления приходят с фото (до 5) в live-режиме.`
 	msg := tgbotapi.NewMessage(chatID, text)
 	msg.ReplyMarkup = mainKeyboard()
 	if _, err := b.API.Send(msg); err != nil {
@@ -558,6 +536,7 @@ func (b *Bot) handleCallback(ctx context.Context, cq *tgbotapi.CallbackQuery) {
 
 func (b *Bot) reply(chatID int64, text string) {
 	msg := tgbotapi.NewMessage(chatID, text)
+	msg.ReplyMarkup = notify.ActionKeyboard()
 	if _, err := b.API.Send(msg); err != nil {
 		b.Log.Printf("send: %v", err)
 	}

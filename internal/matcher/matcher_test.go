@@ -51,15 +51,12 @@ func TestMatchKeywords(t *testing.T) {
 	}
 }
 
-func TestAggregateQuery(t *testing.T) {
+func TestWideQueryIgnoresUserFilters(t *testing.T) {
 	q := matcher.AggregateQuery([]model.Filter{
-		{Enabled: true, Rooms: []int{1}, PriceMin: 100, PriceMax: 400, OwnerOnly: true},
+		{Enabled: true, Rooms: []int{1}, PriceMin: 100, PriceMax: 400, OwnerOnly: true, Metro: []string{"red_line"}},
 		{Enabled: true, Rooms: []int{2}, PriceMin: 50, PriceMax: 600, OwnerOnly: false},
 	})
-	if q.PriceMin != 50 || q.PriceMax != 800 {
-		t.Fatalf("price aggregate: %+v", q)
-	}
-	if q.OwnerOnly {
-		t.Fatal("ownerOnly should be false when any user allows agents")
+	if q != (model.Query{}) {
+		t.Fatalf("API query must be empty (local filters only), got %+v", q)
 	}
 }

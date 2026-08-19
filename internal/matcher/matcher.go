@@ -19,11 +19,6 @@ func Match(l model.Listing, f model.Filter) bool {
 	return true
 }
 
-// MatchIgnoringPrice is used for price-change alerts (show drop/rise even outside range).
-func MatchIgnoringPrice(l model.Listing, f model.Filter) bool {
-	return matchCore(l, f)
-}
-
 func matchCore(l model.Listing, f model.Filter) bool {
 	if !f.Enabled {
 		return false
@@ -178,66 +173,12 @@ func isLineToken(m string) bool {
 	return false
 }
 
-// AggregateQuery builds a wide query covering all active filters.
-func AggregateQuery(filters []model.Filter) model.Query {
-	roomSet := map[int]struct{}{}
-	metroSet := map[string]struct{}{}
-	priceMin := -1
-	priceMax := 0
-	ownerOnly := true
-	hasAny := false
+// WideQuery is the API fetch scope. User filters are never sent to sources.
+func WideQuery() model.Query {
+	return model.Query{}
+}
 
-	for _, f := range filters {
-		if !f.Enabled {
-			continue
-		}
-		hasAny = true
-		for _, r := range f.Rooms {
-			roomSet[r] = struct{}{}
-		}
-		for _, m := range f.Metro {
-			if isLineToken(strings.ToLower(m)) {
-				metroSet[m] = struct{}{}
-			}
-		}
-		if priceMin < 0 || f.PriceMin < priceMin {
-			priceMin = f.PriceMin
-		}
-		if f.PriceMax > priceMax {
-			priceMax = f.PriceMax
-		}
-		if !f.OwnerOnly {
-			ownerOnly = false
-		}
-	}
-	if !hasAny {
-		return model.Query{Rooms: []int{1, 2}, PriceMin: 0, PriceMax: 500}
-	}
-	rooms := make([]int, 0, len(roomSet))
-	for r := range roomSet {
-		rooms = append(rooms, r)
-	}
-	if len(rooms) == 0 {
-		rooms = []int{1, 2, 3, 4}
-	}
-	metro := make([]string, 0, len(metroSet))
-	for m := range metroSet {
-		metro = append(metro, m)
-	}
-	if priceMin < 0 {
-		priceMin = 0
-	}
-	if priceMax == 0 {
-		priceMax = 5000
-	} else {
-		// Fetch a bit above max so we can still observe price changes near the filter edge.
-		priceMax = priceMax + 200
-	}
-	return model.Query{
-		Rooms:     rooms,
-		PriceMin:  priceMin,
-		PriceMax:  priceMax,
-		Metro:     metro,
-		OwnerOnly: ownerOnly && hasAny,
-	}
+// AggregateQuery keeps the old name for call sites; filters are local-only.
+func AggregateQuery(_ []model.Filter) model.Query {
+	return WideQuery()
 }

@@ -18,7 +18,7 @@ import (
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	q := model.Query{Rooms: []int{2}, PriceMin: 100, PriceMax: 500}
+	q := model.Query{}
 	client := source.NewHTTPClient()
 	sources := []source.Source{onliner.New(client), kufar.New(client), realt.New(client)}
 	fail := false
@@ -38,8 +38,8 @@ func main() {
 		fmt.Printf("OK %s: %d listings, %d with photo\n", s.Name(), len(list), photo)
 		if len(list) > 0 {
 			l := list[0]
-			fmt.Printf("  sample: id=%s price=$%.0f rooms=%d photo=%v url=%s\n",
-				l.ExternalID, l.PriceUSD, l.Rooms, len(l.Photos) > 0, l.URL)
+			fmt.Printf("  sample: id=%s price=$%.0f rooms=%d photos=%d url=%s\n",
+				l.ExternalID, l.PriceUSD, l.Rooms, len(l.Photos), l.URL)
 		}
 	}
 	if fail {

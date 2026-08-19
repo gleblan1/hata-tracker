@@ -154,14 +154,9 @@ func (p *Poller) tick(ctx context.Context, quiet bool) bool {
 			event = fmt.Sprintf("new:%s", l.ExternalID)
 		}
 
+		enriched := false
 		for _, a := range active {
-			ok := false
-			switch kind {
-			case notify.AlertPriceChange, notify.AlertReappeared:
-				ok = matcher.MatchIgnoringPrice(l, a.Filter)
-			default:
-				ok = matcher.Match(l, a.Filter)
-			}
+			ok := matcher.Match(l, a.Filter)
 			if !ok {
 				continue
 			}
@@ -172,6 +167,10 @@ func (p *Poller) tick(ctx context.Context, quiet bool) bool {
 			need, err := p.Store.NeedsNotifyEvent(a.User.ID, l.Source, l.ExternalID, event)
 			if err != nil || !need {
 				continue
+			}
+			if !enriched {
+				source.EnrichPhotos(ctx, p.Sources, &l, source.MaxPhotos)
+				enriched = true
 			}
 			if err := notify.SendAlert(p.Bot, a.User.ChatID, l, kind, oldPrice); err != nil {
 				p.Log.Printf("poller: notify user %d: %v", a.User.TelegramID, err)
@@ -221,6 +220,7 @@ func (p *Poller) FetchMatching(ctx context.Context, f model.Filter, limit int) (
 		}
 		for _, l := range list {
 			if matcher.Match(l, f) {
+				source.EnrichPhotos(ctx, p.Sources, &l, source.MaxPhotos)
 				out = append(out, l)
 				if len(out) >= limit {
 					return out, nil

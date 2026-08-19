@@ -107,23 +107,10 @@ func (s *Source) Fetch(ctx context.Context, q model.Query) ([]model.Listing, err
 	return all, nil
 }
 
-func (s *Source) fetchPage(ctx context.Context, q model.Query, page int) ([]model.Listing, int, error) {
-	rooms := make([]string, 0, len(q.Rooms))
-	for _, r := range q.Rooms {
-		rooms = append(rooms, strconv.Itoa(r))
-	}
+func (s *Source) fetchPage(ctx context.Context, _ model.Query, page int) ([]model.Listing, int, error) {
 	where := map[string]interface{}{
 		"category":  2,
 		"addressV2": []map[string]string{{"townUuid": minskTownUUID}},
-	}
-	if len(rooms) > 0 {
-		where["rooms"] = rooms
-	}
-	if q.PriceMin > 0 {
-		where["priceFrom"] = strconv.Itoa(q.PriceMin)
-	}
-	if q.PriceMax > 0 {
-		where["priceTo"] = strconv.Itoa(q.PriceMax)
 	}
 
 	payload := gqlReq{
@@ -237,25 +224,28 @@ func parseImages(raw json.RawMessage) []string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
+	var collected []string
 	var strs []string
 	if err := json.Unmarshal(raw, &strs); err == nil {
 		for _, s := range strs {
 			if s != "" {
-				return []string{absRealtImage(s)}
+				collected = append(collected, absRealtImage(s))
 			}
 		}
+		return source.LimitPhotos(collected, source.MaxPhotos)
 	}
 	var objs []map[string]interface{}
 	if err := json.Unmarshal(raw, &objs); err == nil {
 		for _, o := range objs {
 			for _, key := range []string{"url", "src", "path", "large", "medium", "small"} {
 				if v, ok := o[key].(string); ok && v != "" {
-					return []string{absRealtImage(v)}
+					collected = append(collected, absRealtImage(v))
+					break
 				}
 			}
 		}
 	}
-	return nil
+	return source.LimitPhotos(collected, source.MaxPhotos)
 }
 
 func absRealtImage(s string) string {
